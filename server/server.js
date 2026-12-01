@@ -4,8 +4,7 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const nodemailer = require("nodemailer");
-const fs = require("fs");
-const path = require("path");
+const { Pool } = require("pg");
 
 const { generateActivities } = require("./gemini");
 
@@ -13,6 +12,10 @@ const app = express();
 
 app.use(cors());
 app.use(express.json());
+
+// ======================================
+// ENVIRONMENT VARIABLES
+// ======================================
 
 const {
   SMTP_HOST = "smtp.gmail.com",
@@ -23,10 +26,11 @@ const {
   CC,
   GEMINI_API_KEY,
   GEMINI_MODEL,
+  DATABASE_URL,
 } = process.env;
 
 // ======================================
-// Nodemailer Transport
+// SMTP CONFIGURATION
 // ======================================
 
 const SMTP_ENABLED = true;
@@ -46,7 +50,6 @@ const transporter = nodemailer.createTransport({
   socketTimeout: 20000,
 });
 
-// Safe SMTP configuration logging
 console.log("SMTP CONFIG:", {
   host: SMTP_HOST,
   port: Number(SMTP_PORT),
@@ -56,12 +59,79 @@ console.log("SMTP CONFIG:", {
 });
 
 // ======================================
+// NEON POSTGRESQL CONNECTION
+// ======================================
+
+if (!DATABASE_URL) {
+  throw new Error("DATABASE_URL environment variable is missing.");
+}
+
+const pool = new Pool({
+  connectionString: DATABASE_URL,
+
+  ssl: {
+    rejectUnauthorized: false,
+  },
+
+  max: 1,
+  idleTimeoutMillis: 10000,
+  connectionTimeoutMillis: 10000,
+});
+
+pool.on("error", (error) => {
+  console.error("Neon pool error:", error.message);
+});
+
+// ======================================
+// DATE HELPER - INDIA TIMEZONE
+// ======================================
+
+function getTodayIndiaDate() {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+
+  const values = Object.fromEntries(
+    parts.map((part) => [part.type, part.value])
+  );
+
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+// ======================================
+// DATABASE CONNECTION TEST
+// ======================================
+
+app.get("/db-test", async (req, res) => {
+  try {
+    const result = await pool.query(
+      "SELECT NOW() AS database_time"
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Neon database connected successfully!",
+      databaseTime: result.rows[0].database_time,
+    });
+
+  } catch (error) {
+    console.error("Database connection failed:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
+
+// ======================================
 // SMTP TEST API
 // ======================================
 
 app.get("/smtp-test", async (req, res) => {
-  console.log("Starting SMTP verification...");
-
   try {
     if (!SMTP_USER || !SMTP_PASS) {
       return res.status(503).json({
@@ -82,105 +152,46 @@ app.get("/smtp-test", async (req, res) => {
     });
 
   } catch (error) {
-    console.error("SMTP TEST FAILED:", {
-      code: error.code,
-      command: error.command,
-      responseCode: error.responseCode,
-      response: error.response,
-      message: error.message,
-    });
+    console.error("SMTP TEST FAILED:", error.message);
 
     return res.status(500).json({
       success: false,
       code: error.code || null,
-      command: error.command || null,
-      responseCode: error.responseCode || null,
       message: error.message,
     });
   }
 });
 
 // ======================================
-// History File
+// GET ALL REPORT HISTORY
 // ======================================
 
-// Vercel temporary storage
-const historyDir = path.join(
-  "/tmp",
-  "daily-status-reporter"
-);
-
-const historyFile = path.join(
-  historyDir,
-  "reports.json"
-);
-
-if (!fs.existsSync(historyDir)) {
-  fs.mkdirSync(historyDir, { recursive: true });
-}
-
-if (!fs.existsSync(historyFile)) {
-  fs.writeFileSync(historyFile, "[]");
-}
-
-// ======================================
-// Read History
-// ======================================
-
-function getHistory() {
-  try {
-    const content = fs.readFileSync(
-      historyFile,
-      "utf8"
-    ).trim();
-
-    if (!content) return [];
-
-    return JSON.parse(content);
-
-  } catch (err) {
-    console.error("History read failed:", err.message);
-    return [];
-  }
-}
-
-// ======================================
-// Save Report
-// ======================================
-
-function saveReport(report) {
-  const history = getHistory();
-
-  history.unshift({
-    id: Date.now(),
-    ...report,
-  });
-
-  fs.writeFileSync(
-    historyFile,
-    JSON.stringify(history, null, 2)
+async function getHistory() {
+  const result = await pool.query(
+    `SELECT
+       id,
+       TO_CHAR(report_date, 'DD/MM/YYYY') AS date,
+       project,
+       subject,
+       activities,
+       body,
+       message_id AS "messageId",
+       sent_at AS "sentAt"
+     FROM reports
+     ORDER BY report_date DESC, id DESC`
   );
+
+  return result.rows;
 }
 
 // ======================================
-// Allow only one email per day
-// ======================================
-
-function hasSentToday() {
-  const history = getHistory();
-
-  const today = new Date().toLocaleDateString("en-GB");
-
-  return history.some(
-    (item) => item.date === today
-  );
-}
-
-// ======================================
-// Send Email
+// SEND EMAIL + SAVE TO NEON
 // ======================================
 
 app.post("/send-email", async (req, res) => {
+  let dbClient;
+  let transactionStarted = false;
+
   try {
     const {
       subject,
@@ -189,20 +200,58 @@ app.post("/send-email", async (req, res) => {
       activities,
     } = req.body;
 
-    if (!subject || !body || !TO || !SMTP_USER) {
+    // Validate request
+
+    if (!subject || !body || !project || !TO || !SMTP_USER) {
       return res.status(400).json({
         success: false,
         message: "Missing email details or SMTP configuration.",
       });
     }
 
-    // Prevent multiple emails in one day
-    if (hasSentToday()) {
+    if (!SMTP_PASS) {
+      return res.status(503).json({
+        success: false,
+        message: "SMTP password is missing.",
+      });
+    }
+
+    // Connect to Neon
+
+    dbClient = await pool.connect();
+
+    await dbClient.query("BEGIN");
+    transactionStarted = true;
+
+    // Serialize daily report requests across backend instances.
+    // The lock is automatically released when the transaction ends.
+
+    await dbClient.query(
+      "SELECT pg_advisory_xact_lock(72420261201)"
+    );
+
+    const today = getTodayIndiaDate();
+
+    // Check whether a report already exists today
+
+    const existingReport = await dbClient.query(
+      `SELECT id
+       FROM reports
+       WHERE report_date = $1`,
+      [today]
+    );
+
+    if (existingReport.rowCount > 0) {
+      await dbClient.query("ROLLBACK");
+      transactionStarted = false;
+
       return res.status(409).json({
         success: false,
         message: "Status report has already been sent today.",
       });
     }
+
+    // Prepare email
 
     const mailOptions = {
       from: SMTP_USER,
@@ -212,47 +261,84 @@ app.post("/send-email", async (req, res) => {
       text: body,
     };
 
+    // Send actual email
+
     let info = { messageId: null };
 
     if (SMTP_ENABLED) {
       info = await transporter.sendMail(mailOptions);
     }
 
-    // Save report after successful email sending
-    saveReport({
-      date: new Date().toLocaleDateString("en-GB"),
-      project,
-      subject,
-      activities,
-      body,
-      messageId: info.messageId,
-      sentAt: new Date().toISOString(),
-    });
+    // Save successful report in Neon
+
+    const insertResult = await dbClient.query(
+      `INSERT INTO reports (
+        report_date,
+        project,
+        subject,
+        activities,
+        body,
+        message_id,
+        sent_at
+      )
+      VALUES ($1, $2, $3, $4::jsonb, $5, $6, $7)
+      RETURNING id`,
+      [
+        today,
+        project,
+        subject,
+        JSON.stringify(activities || []),
+        body,
+        info.messageId,
+        new Date().toISOString(),
+      ]
+    );
+
+    // Commit database transaction
+
+    await dbClient.query("COMMIT");
+    transactionStarted = false;
 
     console.log("==================================");
-    console.log("Email Sent Successfully");
+    console.log("EMAIL SENT SUCCESSFULLY");
     console.log("Project:", project);
-    console.log("Message:", info.messageId);
+    console.log("Report ID:", insertResult.rows[0].id);
+    console.log("Message ID:", info.messageId);
+    console.log("Saved to Neon PostgreSQL");
     console.log("==================================");
 
     return res.status(200).json({
       success: true,
-      message: "Email sent successfully.",
+      message: "Email sent and report saved successfully.",
       messageId: info.messageId,
+      reportId: insertResult.rows[0].id,
     });
 
   } catch (error) {
-    console.error("Send Failed:", error);
+    console.error("SEND EMAIL FAILED:", error);
+
+    if (dbClient && transactionStarted) {
+      try {
+        await dbClient.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Rollback failed:", rollbackError.message);
+      }
+    }
 
     return res.status(500).json({
       success: false,
-      message: error.message,
+      message: error.message || "Failed to send email.",
     });
+
+  } finally {
+    if (dbClient) {
+      dbClient.release();
+    }
   }
 });
 
 // ======================================
-// Generate Activities (Gemini)
+// GENERATE ACTIVITIES - GEMINI AI
 // ======================================
 
 app.post("/generate-activities", async (req, res) => {
@@ -290,7 +376,7 @@ app.post("/generate-activities", async (req, res) => {
     });
 
     console.log(
-      `Gemini ${result.mode} → ${result.activities.length} activities (${result.model})`
+      `Gemini ${result.mode} -> ${result.activities.length} activities (${result.model})`
     );
 
     return res.json({
@@ -299,10 +385,7 @@ app.post("/generate-activities", async (req, res) => {
     });
 
   } catch (error) {
-    console.error(
-      "Gemini generation failed:",
-      error.message
-    );
+    console.error("Gemini generation failed:", error.message);
 
     return res.status(502).json({
       success: false,
@@ -312,23 +395,27 @@ app.post("/generate-activities", async (req, res) => {
 });
 
 // ======================================
-// Get History
+// GET HISTORY API
 // ======================================
 
-app.get("/history", (req, res) => {
+app.get("/history", async (req, res) => {
   try {
-    return res.json(getHistory());
+    const history = await getHistory();
 
-  } catch (err) {
+    return res.status(200).json(history);
+
+  } catch (error) {
+    console.error("History fetch failed:", error.message);
+
     return res.status(500).json({
       success: false,
-      message: err.message,
+      message: "Unable to fetch report history.",
     });
   }
 });
 
 // ======================================
-// Health Check
+// HEALTH CHECK
 // ======================================
 
 app.get("/", (req, res) => {
@@ -336,7 +423,7 @@ app.get("/", (req, res) => {
 });
 
 // ======================================
-// Start Server
+// START SERVER
 // ======================================
 
 const PORT = process.env.PORT || 5000;
@@ -346,10 +433,11 @@ app.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
   console.log(`SMTP Host: ${SMTP_HOST}`);
   console.log(`SMTP Port: ${SMTP_PORT}`);
-  console.log(`Email API: /send-email`);
-  console.log(`SMTP Test: /smtp-test`);
-  console.log(`History API: /history`);
-  console.log(`AI API: /generate-activities`);
+  console.log("Email API: /send-email");
+  console.log("SMTP Test: /smtp-test");
+  console.log("Database Test: /db-test");
+  console.log("History API: /history");
+  console.log("AI API: /generate-activities");
   console.log(
     `Gemini: ${GEMINI_API_KEY ? "configured" : "MISSING"}`
   );
