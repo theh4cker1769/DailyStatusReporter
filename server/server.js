@@ -41,6 +41,14 @@ const transporter = nodemailer.createTransport({
   },
 });
 
+console.log("SMTP CONFIG:", {
+  host: SMTP_HOST,
+  port: Number(SMTP_PORT),
+  secure: Number(SMTP_PORT) === 465,
+  userLoaded: Boolean(SMTP_USER),
+  passLoaded: Boolean(SMTP_PASS),
+});
+
 transporter.verify((err) => {
   if (err) {
     console.error("❌ SMTP Connection Failed");
