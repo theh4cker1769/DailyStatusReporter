@@ -49,14 +49,21 @@ console.log("SMTP CONFIG:", {
   passLoaded: Boolean(SMTP_PASS),
 });
 
-transporter.verify((err) => {
+
+transporter.verify((err, success) => {
   if (err) {
-    console.error("❌ SMTP Connection Failed");
-    console.error(err.message);
+    console.error("❌ SMTP Connection Failed:", {
+      code: err.code,
+      command: err.command,
+      responseCode: err.responseCode,
+      response: err.response,
+      message: err.message,
+    });
   } else {
     console.log("✅ SMTP Connected Successfully");
   }
 });
+
 
 // ======================================
 // History File
