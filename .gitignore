@@ -11,6 +11,8 @@ build/
 server/history/reports.json
 server/.env
 
+client/.env
+
 *.log
 npm-debug.log*
 

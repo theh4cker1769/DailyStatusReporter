@@ -1,6 +1,6 @@
 import { getRandomActivities } from "./randomGenerator";
 
-const API_BASE = "http://localhost:5000";
+const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
 
 // Entries from the project's hand-written list. When polishing notes these are
 // only style anchors, so a handful is enough. When generating from scratch the
