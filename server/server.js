@@ -54,13 +54,15 @@ transporter.verify((err) => {
 // History File
 // ======================================
 
-const historyDir = path.join(__dirname, "history");
+// Vercel allows temporary writes inside /tmp
+const historyDir = path.join("/tmp", "daily-status-reporter");
 const historyFile = path.join(historyDir, "reports.json");
 
 // Create folder if missing
 if (!fs.existsSync(historyDir)) {
-  fs.mkdirSync(historyDir);
+  fs.mkdirSync(historyDir, { recursive: true });
 }
+
 
 // Create file if missing
 if (!fs.existsSync(historyFile)) {
