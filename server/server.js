@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 
 const express = require("express");
@@ -15,7 +16,7 @@ app.use(express.json());
 
 const {
   SMTP_HOST = "smtp.gmail.com",
-  SMTP_PORT = 587,
+  SMTP_PORT = 465,
   SMTP_USER,
   SMTP_PASS,
   TO,
@@ -28,19 +29,24 @@ const {
 // Nodemailer Transport
 // ======================================
 
-// SMTP is enabled based on the flag below. Ensure SMTP_* env vars are set.
 const SMTP_ENABLED = true;
 
 const transporter = nodemailer.createTransport({
   host: SMTP_HOST,
   port: Number(SMTP_PORT),
   secure: Number(SMTP_PORT) === 465,
+
   auth: {
     user: SMTP_USER,
     pass: SMTP_PASS,
   },
+
+  connectionTimeout: 15000,
+  greetingTimeout: 15000,
+  socketTimeout: 20000,
 });
 
+// Safe SMTP configuration logging
 console.log("SMTP CONFIG:", {
   host: SMTP_HOST,
   port: Number(SMTP_PORT),
@@ -49,37 +55,70 @@ console.log("SMTP CONFIG:", {
   passLoaded: Boolean(SMTP_PASS),
 });
 
+// ======================================
+// SMTP TEST API
+// ======================================
 
-transporter.verify((err, success) => {
-  if (err) {
-    console.error("❌ SMTP Connection Failed:", {
-      code: err.code,
-      command: err.command,
-      responseCode: err.responseCode,
-      response: err.response,
-      message: err.message,
+app.get("/smtp-test", async (req, res) => {
+  console.log("Starting SMTP verification...");
+
+  try {
+    if (!SMTP_USER || !SMTP_PASS) {
+      return res.status(503).json({
+        success: false,
+        message: "SMTP credentials are missing.",
+      });
+    }
+
+    await transporter.verify();
+
+    console.log("SMTP VERIFIED SUCCESSFULLY");
+
+    return res.status(200).json({
+      success: true,
+      message: "Gmail SMTP connection successful!",
+      host: SMTP_HOST,
+      port: Number(SMTP_PORT),
     });
-  } else {
-    console.log("✅ SMTP Connected Successfully");
+
+  } catch (error) {
+    console.error("SMTP TEST FAILED:", {
+      code: error.code,
+      command: error.command,
+      responseCode: error.responseCode,
+      response: error.response,
+      message: error.message,
+    });
+
+    return res.status(500).json({
+      success: false,
+      code: error.code || null,
+      command: error.command || null,
+      responseCode: error.responseCode || null,
+      message: error.message,
+    });
   }
 });
-
 
 // ======================================
 // History File
 // ======================================
 
-// Vercel allows temporary writes inside /tmp
-const historyDir = path.join("/tmp", "daily-status-reporter");
-const historyFile = path.join(historyDir, "reports.json");
+// Vercel temporary storage
+const historyDir = path.join(
+  "/tmp",
+  "daily-status-reporter"
+);
 
-// Create folder if missing
+const historyFile = path.join(
+  historyDir,
+  "reports.json"
+);
+
 if (!fs.existsSync(historyDir)) {
   fs.mkdirSync(historyDir, { recursive: true });
 }
 
-
-// Create file if missing
 if (!fs.existsSync(historyFile)) {
   fs.writeFileSync(historyFile, "[]");
 }
@@ -90,12 +129,17 @@ if (!fs.existsSync(historyFile)) {
 
 function getHistory() {
   try {
-    const content = fs.readFileSync(historyFile, "utf8").trim();
+    const content = fs.readFileSync(
+      historyFile,
+      "utf8"
+    ).trim();
 
     if (!content) return [];
 
     return JSON.parse(content);
+
   } catch (err) {
+    console.error("History read failed:", err.message);
     return [];
   }
 }
@@ -112,7 +156,10 @@ function saveReport(report) {
     ...report,
   });
 
-  fs.writeFileSync(historyFile, JSON.stringify(history, null, 2));
+  fs.writeFileSync(
+    historyFile,
+    JSON.stringify(history, null, 2)
+  );
 }
 
 // ======================================
@@ -124,7 +171,9 @@ function hasSentToday() {
 
   const today = new Date().toLocaleDateString("en-GB");
 
-  return history.some((item) => item.date === today);
+  return history.some(
+    (item) => item.date === today
+  );
 }
 
 // ======================================
@@ -140,8 +189,14 @@ app.post("/send-email", async (req, res) => {
       activities,
     } = req.body;
 
-    // Prevent multiple emails in one day
+    if (!subject || !body || !TO || !SMTP_USER) {
+      return res.status(400).json({
+        success: false,
+        message: "Missing email details or SMTP configuration.",
+      });
+    }
 
+    // Prevent multiple emails in one day
     if (hasSentToday()) {
       return res.status(409).json({
         success: false,
@@ -158,40 +213,38 @@ app.post("/send-email", async (req, res) => {
     };
 
     let info = { messageId: null };
+
     if (SMTP_ENABLED) {
-      // when enabled, actually send the email
       info = await transporter.sendMail(mailOptions);
-    } else {
-      console.log("SMTP disabled — skipping actual send. Saving report only.");
     }
 
+    // Save report after successful email sending
     saveReport({
       date: new Date().toLocaleDateString("en-GB"),
       project,
       subject,
       activities,
       body,
-      messageId: info ? info.messageId : null,
+      messageId: info.messageId,
       sentAt: new Date().toISOString(),
     });
 
     console.log("==================================");
-    console.log("✅ Email Sent Successfully");
-    console.log("Project :", project);
-    console.log("Message :", info.messageId);
+    console.log("Email Sent Successfully");
+    console.log("Project:", project);
+    console.log("Message:", info.messageId);
     console.log("==================================");
 
-    res.status(200).json({
+    return res.status(200).json({
       success: true,
       message: "Email sent successfully.",
       messageId: info.messageId,
     });
 
   } catch (error) {
-    console.error("❌ Send Failed");
-    console.error(error);
+    console.error("Send Failed:", error);
 
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: error.message,
     });
@@ -204,7 +257,12 @@ app.post("/send-email", async (req, res) => {
 
 app.post("/generate-activities", async (req, res) => {
   try {
-    const { project, notes, count, examples } = req.body;
+    const {
+      project,
+      notes,
+      count,
+      examples,
+    } = req.body;
 
     if (!project) {
       return res.status(400).json({
@@ -216,7 +274,7 @@ app.post("/generate-activities", async (req, res) => {
     if (!GEMINI_API_KEY) {
       return res.status(503).json({
         success: false,
-        message: "AI generation is not configured. Add GEMINI_API_KEY to the server .env file.",
+        message: "AI generation is not configured.",
       });
     }
 
@@ -226,23 +284,27 @@ app.post("/generate-activities", async (req, res) => {
       count,
       examples,
       apiKey: GEMINI_API_KEY,
-      // A single GEMINI_MODEL in .env overrides the built-in fallback list.
-      models: GEMINI_MODEL ? [GEMINI_MODEL] : undefined,
+      models: GEMINI_MODEL
+        ? [GEMINI_MODEL]
+        : undefined,
     });
 
     console.log(
-      `✨ Gemini ${result.mode} → ${result.activities.length} activities (${result.model})`
+      `Gemini ${result.mode} → ${result.activities.length} activities (${result.model})`
     );
 
-    res.json({
+    return res.json({
       success: true,
       ...result,
     });
-  } catch (error) {
-    console.error("❌ Gemini generation failed");
-    console.error(error.message);
 
-    res.status(502).json({
+  } catch (error) {
+    console.error(
+      "Gemini generation failed:",
+      error.message
+    );
+
+    return res.status(502).json({
       success: false,
       message: error.message,
     });
@@ -255,9 +317,10 @@ app.post("/generate-activities", async (req, res) => {
 
 app.get("/history", (req, res) => {
   try {
-    res.json(getHistory());
+    return res.json(getHistory());
+
   } catch (err) {
-    res.status(500).json({
+    return res.status(500).json({
       success: false,
       message: err.message,
     });
@@ -280,10 +343,15 @@ const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {
   console.log("----------------------------------");
-  console.log(`🚀 Server running on port ${PORT}`);
-  console.log(`📧 Email API : http://localhost:${PORT}/send-email`);
-  console.log(`📜 History API : http://localhost:${PORT}/history`);
-  console.log(`✨ AI API : http://localhost:${PORT}/generate-activities`);
-  console.log(`   Gemini : ${GEMINI_API_KEY ? "configured" : "MISSING GEMINI_API_KEY"}`);
+  console.log(`Server running on port ${PORT}`);
+  console.log(`SMTP Host: ${SMTP_HOST}`);
+  console.log(`SMTP Port: ${SMTP_PORT}`);
+  console.log(`Email API: /send-email`);
+  console.log(`SMTP Test: /smtp-test`);
+  console.log(`History API: /history`);
+  console.log(`AI API: /generate-activities`);
+  console.log(
+    `Gemini: ${GEMINI_API_KEY ? "configured" : "MISSING"}`
+  );
   console.log("----------------------------------");
 });
