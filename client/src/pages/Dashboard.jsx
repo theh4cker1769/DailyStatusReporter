@@ -133,6 +133,7 @@ function Dashboard() {
                 headers: {
                     "Content-Type": "application/json",
                 },
+                credentials: "include",
                 body: JSON.stringify({
                     subject,
                     body: emailBody,

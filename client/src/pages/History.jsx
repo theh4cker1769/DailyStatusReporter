@@ -9,7 +9,9 @@ function History() {
     const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
 
     useEffect(() => {
-        fetch(`${API_BASE}/history`)
+        fetch(`${API_BASE}/history`, {
+            credentials: "include",
+        })
             .then((res) => res.json())
             .then((data) => setHistory(data))
             .catch(console.error);
@@ -104,12 +106,12 @@ function History() {
                     <button className="nav-btn" onClick={prevMonth}>◀</button>
                     <div className="month-label">{currentMonth.toLocaleString(undefined, { month: 'long', year: 'numeric' })}</div>
                     <button className="nav-btn" onClick={nextMonth}>▶</button>
-                    <button className="nav-btn" style={{marginLeft:12}} onClick={copyMonth}>Copy Month</button>
+                    <button className="nav-btn" style={{ marginLeft: 12 }} onClick={copyMonth}>Copy Month</button>
                 </div>
 
                 <div className="calendar-grid">
                     <div className="calendar-row calendar-weekdays">
-                        {['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((d) => (
+                        {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => (
                             <div key={d} className="calendar-cell weekday">{d}</div>
                         ))}
                     </div>
@@ -118,7 +120,7 @@ function History() {
                         <div key={wi} className="calendar-row">
                             {week.map((day) => {
                                 const inMonth = day.getMonth() === currentMonth.getMonth();
-                                const key = day.toISOString().slice(0,10);
+                                const key = day.toISOString().slice(0, 10);
                                 const hasReports = reportsByDay[key] && reportsByDay[key].length > 0;
                                 return (
                                     <div
@@ -135,7 +137,7 @@ function History() {
                     ))}
                 </div>
 
-                <p style={{marginTop:12,color:'#475569'}}>Click on a date with a tick to view reports and copy JSON.</p>
+                <p style={{ marginTop: 12, color: '#475569' }}>Click on a date with a tick to view reports and copy JSON.</p>
             </div>
 
             <HistoryModal

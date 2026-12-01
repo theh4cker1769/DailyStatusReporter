@@ -22,6 +22,7 @@ export const generateActivitiesWithAI = async ({
     const response = await fetch(`${API_BASE}/generate-activities`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
+      credentials: "include",
       body: JSON.stringify({
         project,
         notes,

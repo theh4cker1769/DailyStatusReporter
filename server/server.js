@@ -4,30 +4,254 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const nodemailer = require("nodemailer");
+const crypto = require("crypto");
 const { Pool } = require("pg");
 
 const { generateActivities } = require("./gemini");
 
 const app = express();
 
-app.use(cors());
-app.use(express.json());
-
 // ======================================
 // ENVIRONMENT VARIABLES
 // ======================================
 
 const {
+  PORT = 5000,
+
   SMTP_HOST = "smtp.gmail.com",
   SMTP_PORT = 465,
   SMTP_USER,
   SMTP_PASS,
   TO,
   CC,
+
   GEMINI_API_KEY,
   GEMINI_MODEL,
+
   DATABASE_URL,
+
+  APP_PASSWORD,
+  AUTH_SECRET,
+  FRONTEND_URL,
 } = process.env;
+
+// ======================================
+// VALIDATE AUTH CONFIGURATION
+// ======================================
+
+if (!APP_PASSWORD || !AUTH_SECRET || !FRONTEND_URL) {
+  throw new Error(
+    "Missing APP_PASSWORD, AUTH_SECRET or FRONTEND_URL environment variable."
+  );
+}
+
+if (AUTH_SECRET.length < 32) {
+  throw new Error("AUTH_SECRET must contain at least 32 characters.");
+}
+
+// ======================================
+// MIDDLEWARE
+// ======================================
+
+app.use(
+  cors({
+    origin: FRONTEND_URL,
+    credentials: true,
+  })
+);
+
+app.use(express.json());
+
+// ======================================
+// AUTHENTICATION CONFIGURATION
+// ======================================
+
+const COOKIE_NAME = "daily_report_session";
+const SESSION_DURATION = 7 * 24 * 60 * 60 * 1000;
+
+// Create signed session token
+function createToken() {
+  const payload = Buffer.from(
+    JSON.stringify({
+      authenticated: true,
+      exp: Date.now() + SESSION_DURATION,
+    })
+  ).toString("base64url");
+
+  const signature = crypto
+    .createHmac("sha256", AUTH_SECRET)
+    .update(payload)
+    .digest("base64url");
+
+  return `${payload}.${signature}`;
+}
+
+// Verify signed session token
+function verifyToken(token) {
+  try {
+    if (!token) return false;
+
+    const [payload, signature] = token.split(".");
+
+    if (!payload || !signature) return false;
+
+    const expectedSignature = crypto
+      .createHmac("sha256", AUTH_SECRET)
+      .update(payload)
+      .digest();
+
+    const receivedSignature = Buffer.from(
+      signature,
+      "base64url"
+    );
+
+    if (
+      receivedSignature.length !== expectedSignature.length ||
+      !crypto.timingSafeEqual(
+        receivedSignature,
+        expectedSignature
+      )
+    ) {
+      return false;
+    }
+
+    const data = JSON.parse(
+      Buffer.from(payload, "base64url").toString()
+    );
+
+    return (
+      data.authenticated === true &&
+      typeof data.exp === "number" &&
+      data.exp > Date.now()
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Read cookie without requiring cookie-parser
+function getCookie(req, name) {
+  const cookies = (req.headers.cookie || "").split(";");
+
+  const cookie = cookies.find((item) =>
+    item.trim().startsWith(`${name}=`)
+  );
+
+  if (!cookie) return null;
+
+  return decodeURIComponent(
+    cookie.trim().substring(name.length + 1)
+  );
+}
+
+// Protect private endpoints
+function requireAuth(req, res, next) {
+  const token = getCookie(req, COOKIE_NAME);
+
+  if (!verifyToken(token)) {
+    return res.status(401).json({
+      success: false,
+      message: "Authentication required.",
+    });
+  }
+
+  next();
+}
+
+// ======================================
+// LOGIN API
+// ======================================
+
+app.post("/auth/login", (req, res) => {
+  const { password } = req.body;
+
+  if (typeof password !== "string" || !password) {
+    return res.status(400).json({
+      success: false,
+      message: "Please enter your password.",
+    });
+  }
+
+  const submittedHash = crypto
+    .createHash("sha256")
+    .update(password)
+    .digest();
+
+  const correctHash = crypto
+    .createHash("sha256")
+    .update(APP_PASSWORD)
+    .digest();
+
+  if (!crypto.timingSafeEqual(submittedHash, correctHash)) {
+    return res.status(401).json({
+      success: false,
+      message: "Incorrect password.",
+    });
+  }
+
+  res.cookie(COOKIE_NAME, createToken(), {
+    httpOnly: true,
+    secure: true,
+    sameSite: "none",
+    path: "/",
+    maxAge: SESSION_DURATION,
+  });
+
+  return res.status(200).json({
+    success: true,
+    message: "Login successful.",
+  });
+});
+
+// ======================================
+// VERIFY SESSION API
+// ======================================
+
+app.get("/auth/me", (req, res) => {
+  const token = getCookie(req, COOKIE_NAME);
+
+  if (!verifyToken(token)) {
+    return res.status(401).json({
+      authenticated: false,
+    });
+  }
+
+  return res.status(200).json({
+    authenticated: true,
+  });
+});
+
+// ======================================
+// LOGOUT API
+// ======================================
+
+app.post("/auth/logout", (req, res) => {
+  res.clearCookie(COOKIE_NAME, {
+    httpOnly: true,
+    secure: true,
+    sameSite: "none",
+    path: "/",
+  });
+
+  return res.json({
+    success: true,
+    message: "Logged out successfully.",
+  });
+});
+
+// ======================================
+// PUBLIC HEALTH CHECK
+// ======================================
+
+app.get("/", (req, res) => {
+  res.send("Daily Status Reporter Backend Running 🚀");
+});
+
+// ======================================
+// PROTECT ALL REMAINING API ROUTES
+// ======================================
+
+app.use(requireAuth);
 
 // ======================================
 // SMTP CONFIGURATION
@@ -116,7 +340,6 @@ app.get("/db-test", async (req, res) => {
       message: "Neon database connected successfully!",
       databaseTime: result.rows[0].database_time,
     });
-
   } catch (error) {
     console.error("Database connection failed:", error.message);
 
@@ -150,7 +373,6 @@ app.get("/smtp-test", async (req, res) => {
       host: SMTP_HOST,
       port: Number(SMTP_PORT),
     });
-
   } catch (error) {
     console.error("SMTP TEST FAILED:", error.message);
 
@@ -169,16 +391,16 @@ app.get("/smtp-test", async (req, res) => {
 async function getHistory() {
   const result = await pool.query(
     `SELECT
-       id,
-       TO_CHAR(report_date, 'DD/MM/YYYY') AS date,
-       project,
-       subject,
-       activities,
-       body,
-       message_id AS "messageId",
-       sent_at AS "sentAt"
-     FROM reports
-     ORDER BY report_date DESC, id DESC`
+      id,
+      TO_CHAR(report_date, 'DD/MM/YYYY') AS date,
+      project,
+      subject,
+      activities,
+      body,
+      message_id AS "messageId",
+      sent_at AS "sentAt"
+    FROM reports
+    ORDER BY report_date DESC, id DESC`
   );
 
   return result.rows;
@@ -200,8 +422,6 @@ app.post("/send-email", async (req, res) => {
       activities,
     } = req.body;
 
-    // Validate request
-
     if (!subject || !body || !project || !TO || !SMTP_USER) {
       return res.status(400).json({
         success: false,
@@ -217,23 +437,19 @@ app.post("/send-email", async (req, res) => {
     }
 
     // Connect to Neon
-
     dbClient = await pool.connect();
 
     await dbClient.query("BEGIN");
     transactionStarted = true;
 
-    // Serialize daily report requests across backend instances.
-    // The lock is automatically released when the transaction ends.
-
+    // Prevent concurrent duplicate daily reports
     await dbClient.query(
       "SELECT pg_advisory_xact_lock(72420261201)"
     );
 
     const today = getTodayIndiaDate();
 
-    // Check whether a report already exists today
-
+    // Check whether report already exists today
     const existingReport = await dbClient.query(
       `SELECT id
        FROM reports
@@ -252,7 +468,6 @@ app.post("/send-email", async (req, res) => {
     }
 
     // Prepare email
-
     const mailOptions = {
       from: SMTP_USER,
       to: TO,
@@ -261,16 +476,14 @@ app.post("/send-email", async (req, res) => {
       text: body,
     };
 
-    // Send actual email
-
+    // Send email
     let info = { messageId: null };
 
     if (SMTP_ENABLED) {
       info = await transporter.sendMail(mailOptions);
     }
 
-    // Save successful report in Neon
-
+    // Save report in Neon
     const insertResult = await dbClient.query(
       `INSERT INTO reports (
         report_date,
@@ -294,8 +507,6 @@ app.post("/send-email", async (req, res) => {
       ]
     );
 
-    // Commit database transaction
-
     await dbClient.query("COMMIT");
     transactionStarted = false;
 
@@ -313,7 +524,6 @@ app.post("/send-email", async (req, res) => {
       messageId: info.messageId,
       reportId: insertResult.rows[0].id,
     });
-
   } catch (error) {
     console.error("SEND EMAIL FAILED:", error);
 
@@ -329,7 +539,6 @@ app.post("/send-email", async (req, res) => {
       success: false,
       message: error.message || "Failed to send email.",
     });
-
   } finally {
     if (dbClient) {
       dbClient.release();
@@ -383,7 +592,6 @@ app.post("/generate-activities", async (req, res) => {
       success: true,
       ...result,
     });
-
   } catch (error) {
     console.error("Gemini generation failed:", error.message);
 
@@ -403,7 +611,6 @@ app.get("/history", async (req, res) => {
     const history = await getHistory();
 
     return res.status(200).json(history);
-
   } catch (error) {
     console.error("History fetch failed:", error.message);
 
@@ -415,24 +622,18 @@ app.get("/history", async (req, res) => {
 });
 
 // ======================================
-// HEALTH CHECK
-// ======================================
-
-app.get("/", (req, res) => {
-  res.send("Daily Status Reporter Backend Running 🚀");
-});
-
-// ======================================
 // START SERVER
 // ======================================
-
-const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {
   console.log("----------------------------------");
   console.log(`Server running on port ${PORT}`);
   console.log(`SMTP Host: ${SMTP_HOST}`);
   console.log(`SMTP Port: ${SMTP_PORT}`);
+  console.log("Authentication: Enabled");
+  console.log("Login API: /auth/login");
+  console.log("Session API: /auth/me");
+  console.log("Logout API: /auth/logout");
   console.log("Email API: /send-email");
   console.log("SMTP Test: /smtp-test");
   console.log("Database Test: /db-test");
