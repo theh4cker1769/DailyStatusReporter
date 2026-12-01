@@ -6,9 +6,10 @@ function History() {
     const [history, setHistory] = useState([]);
     const [modalData, setModalData] = useState(null); // { report } or { reports }
     const [currentMonth, setCurrentMonth] = useState(new Date());
+    const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
 
     useEffect(() => {
-        fetch("http://localhost:5000/history")
+        fetch(`${API_BASE}/history`)
             .then((res) => res.json())
             .then((data) => setHistory(data))
             .catch(console.error);

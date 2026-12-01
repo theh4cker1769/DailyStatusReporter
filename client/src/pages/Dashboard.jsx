@@ -20,6 +20,8 @@ function Dashboard() {
     const [aiLoading, setAiLoading] = useState(false);
     const [aiStatus, setAiStatus] = useState("");
 
+    const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+
     const handleProjectChange = (project) => {
         setSelectedProject(project);
         setSelectedActivities([]);
@@ -126,7 +128,7 @@ function Dashboard() {
             const parsedActivities = parseActivitiesFromBody(emailBody);
             const activitiesToSend = parsedActivities.length ? parsedActivities : selectedActivities;
 
-            const response = await fetch("http://localhost:5000/send-email", {
+            const response = await fetch(`${API_BASE}/send-email`, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
