@@ -2,11 +2,12 @@ import { useEffect, useState } from "react";
 import Header from "../components/Header";
 import HistoryModal, { reportActivities } from "../components/HistoryModal";
 
+const API_BASE = import.meta.env.PROD  ? "/api" : "http://localhost:5000";
+
 function History() {
     const [history, setHistory] = useState([]);
     const [modalData, setModalData] = useState(null); // { report } or { reports }
     const [currentMonth, setCurrentMonth] = useState(new Date());
-    const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
 
     useEffect(() => {
         fetch(`${API_BASE}/history`, {

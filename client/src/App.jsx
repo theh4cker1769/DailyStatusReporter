@@ -10,7 +10,7 @@ import Dashboard from "./pages/Dashboard";
 import History from "./pages/History";
 import "./App.css";
 
-const API_BASE =  import.meta.env.VITE_API_BASE_URL ||  "http://localhost:5000";
+const API_BASE = import.meta.env.PROD  ? "/api" : "http://localhost:5000";
 
 function App() {
   const [authenticated, setAuthenticated] = useState(false);

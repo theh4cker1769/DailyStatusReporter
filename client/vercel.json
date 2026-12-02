@@ -1,0 +1,9 @@
+
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://daily-status-reporter-api.vercel.app/:path*"
+    }
+  ]
+}

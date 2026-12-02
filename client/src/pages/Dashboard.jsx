@@ -11,6 +11,8 @@ import { generateEmail } from "../utils/emailGenerator";
 import { parseActivitiesFromBody } from "../utils/activityParser";
 import { generateActivitiesWithAI } from "../utils/aiGenerator";
 
+const API_BASE = import.meta.env.PROD  ? "/api" : "http://localhost:5000";
+
 function Dashboard() {
     const [selectedProject, setSelectedProject] = useState("");
     const [selectedActivities, setSelectedActivities] = useState([]);
@@ -20,7 +22,6 @@ function Dashboard() {
     const [aiLoading, setAiLoading] = useState(false);
     const [aiStatus, setAiStatus] = useState("");
 
-    const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
 
     const handleProjectChange = (project) => {
         setSelectedProject(project);
